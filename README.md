@@ -8,6 +8,7 @@ Skills for [Claude Code](https://claude.com/claude-code).
 | [quota-guarded-stages](plugins/lorem-foo-skills/skills/quota-guarded-stages) | Runs a queue of expensive stages (plugin evals, batch jobs) with a guard in front of each: pauses when the 5-hour window is nearly full and resumes after it resets, stops when a weekly window crosses its threshold, and continues an interrupted queue where it left off. |
 | [restart](plugins/lorem-foo-skills/skills/restart) | Restarts Claude Code sessions that run in cmux tabs onto the newly installed version, and resumes each one in the same tab with the same session and flags. Skips busy sessions and restarts its own session last. |
 | [restore-cmux-claude-sessions](plugins/lorem-foo-skills/skills/restore-cmux-claude-sessions) | After a crash, a reboot, or a quit where cmux did not resume its tabs, finds the Claude session each tab had and resumes it in the same tab, one tab at a time. Shows the plan first and skips tabs that are busy or already running their session. |
+| [estimating](plugins/lorem-foo-skills/skills/estimating) | Estimates how long a software task takes when AI agents write most of the code: sizes it by what still takes calendar time (deploy order, migrations, changes customers see, rollout, real-environment testing, waiting on people), and gives the working time and the calendar time as separate numbers. |
 
 ## Install
 
@@ -210,3 +211,30 @@ python3 -I $S/restore.py --apply   # resume the tabs
 
 A session that you exited before the crash is not resumed: cmux drops a tab's
 session when Claude exits normally. Requires macOS, cmux, and Python 3.
+
+---
+
+## estimating
+
+AI agents write code fast, so the size of a diff says little about how long a
+task takes. This skill makes Claude size a task by what still takes calendar
+time: deploy order across services, migrations and backfills, changes customers
+see, rollout, testing in real environments, and waiting on people. It gives two
+numbers when they differ: the time you spend working with Claude, and the
+calendar time until the change is live.
+
+Ask "how long will this take?" or "size this ticket". Claude also loads it
+before it gives an estimate for a whole task.
+
+To cover short estimates made in the middle of other work too, add this to
+your `~/.claude/CLAUDE.md`:
+
+```markdown
+## Estimating time
+
+- AI agents write code fast, so lines of code do not make a task long.
+  Calendar time comes from deploys across services, migrations, customer-
+  visible changes, rollout, testing in real environments, and waiting on people.
+- When I ask for an estimate, or before you give one for a whole task,
+  load the `estimating` skill.
+```

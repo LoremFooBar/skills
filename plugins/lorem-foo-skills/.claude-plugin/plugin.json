@@ -1,7 +1,7 @@
 {
   "name": "lorem-foo-skills",
-  "description": "Plan-usage tools for Claude Code: show the 5-hour, weekly, per-model and credit windows in the status line, run long token-hungry work in stages that pause and stop by those same limits, restart Claude Code sessions in cmux tabs onto a newly installed version, and resume the Claude session of every cmux tab after a crash.",
-  "version": "1.4.0",
+  "description": "Plan-usage tools for Claude Code: show the 5-hour, weekly, per-model and credit windows in the status line, run long token-hungry work in stages that pause and stop by those same limits, restart Claude Code sessions in cmux tabs onto a newly installed version, resume the Claude session of every cmux tab after a crash, and estimate how long a task takes when AI agents write most of the code.",
+  "version": "1.5.0",
   "author": {
     "name": "Amit Edelshtein",
     "url": "https://github.com/LoremFooBar"
@@ -13,7 +13,9 @@
     "budget",
     "cmux",
     "credits",
+    "estimate",
     "eval",
+    "planning",
     "quota",
     "rate-limits",
     "restart",
