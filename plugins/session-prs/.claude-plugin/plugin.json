@@ -1,0 +1,13 @@
+{
+  "name": "session-prs",
+  "description": "A side pane that lists the GitHub pull requests this session created, opened or mentioned, with their state and title.",
+  "version": "0.1.0",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Amit Edelshtein",
+    "url": "https://github.com/LoremFooBar"
+  },
+  "homepage": "https://github.com/LoremFooBar/skills",
+  "license": "MIT",
+  "keywords": ["github", "pull-requests", "pane", "sidebar", "mod"]
+}

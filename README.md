@@ -10,11 +10,16 @@ Skills for [Claude Code](https://claude.com/claude-code).
 | [restore-cmux-claude-sessions](plugins/lorem-foo-skills/skills/restore-cmux-claude-sessions) | After a crash, a reboot, or a quit where cmux did not resume its tabs, finds the Claude session each tab had and resumes it in the same tab, one tab at a time. Shows the plan first and skips tabs that are busy or already running their session. |
 | [estimating](plugins/lorem-foo-skills/skills/estimating) | Estimates how long a software task takes when AI agents write most of the code: sizes it by what still takes calendar time (deploy order, migrations, changes customers see, rollout, real-environment testing, waiting on people), and gives the working time and the calendar time as separate numbers. |
 
+| Mod | What it does |
+| --- | --- |
+| [session-prs](plugins/session-prs) | Adds a **Session PRs** pane beside the chat that lists the GitHub pull requests the session created, opened or mentioned, with each PR's state and title. Open PRs come first. `/prs` opens it, `/prs close` closes it. |
+
 ## Install
 
 ```
 /plugin marketplace add LoremFooBar/skills
 /plugin install statusline-usage-limits@loremfoobar-skills
+/plugin install session-prs@loremfoobar-skills
 ```
 
 Then follow the skill's own setup step — for `statusline-usage-limits`, ask

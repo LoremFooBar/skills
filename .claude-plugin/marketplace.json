@@ -12,6 +12,12 @@
       "description": "Plan-usage tools for Claude Code: show the 5-hour, weekly, per-model and credit windows in the status line, run long token-hungry work in stages that pause and stop by those same limits, restart Claude Code sessions in cmux tabs onto a newly installed version, and resume the Claude session of every cmux tab after a crash.",
       "source": "./plugins/lorem-foo-skills",
       "category": "productivity"
+    },
+    {
+      "name": "session-prs",
+      "description": "A side pane that lists the GitHub pull requests this session created, opened or mentioned, with their state and title.",
+      "source": "./plugins/session-prs",
+      "category": "productivity"
     }
   ]
 }
