@@ -1,7 +1,7 @@
 {
   "name": "session-prs",
   "description": "A side pane that lists the GitHub pull requests this session created, opened or mentioned, with their state and title.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "types": "./types/index.d.ts",
   "author": {
     "name": "Amit Edelshtein",

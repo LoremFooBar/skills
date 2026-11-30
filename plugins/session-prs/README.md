@@ -20,7 +20,7 @@ Each row shows `repo#number` as a link, the state (open, draft, merged, closed),
 
 ## Commands
 
-- `/prs` opens the pane.
+- `/prs` opens the pane. The pane never opens by itself; the mod keeps collecting PRs while it is closed.
 - `/prs close` or `/prs x` closes it.
 - `/prs refresh` gets the state of every PR again now.
 - `/prs clear` empties the list.

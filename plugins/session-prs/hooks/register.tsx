@@ -47,7 +47,6 @@ function urlOf(f: Found): string {
 async function remember($: EngineInterface, found: Found[], origin: PrOrigin) {
   if (found.length === 0) return
   const now = await $.clock.now()
-  let added = false
   await update($, prs, list => {
     const next = [...list]
     for (const f of found) {
@@ -56,14 +55,12 @@ async function remember($: EngineInterface, found: Found[], origin: PrOrigin) {
       const cur = next[i]
       if (cur === undefined) {
         next.push({ ...f, url, origin, firstSeen: now })
-        added = true
       } else if (RANK[origin] > RANK[cur.origin]) {
         next[i] = { ...cur, origin }
       }
     }
     return next.slice(-100)
   })
-  if (added) void $.ui.open({ id: PANE, title: TITLE })
 }
 
 async function lookUp($: EngineInterface, force: boolean) {
@@ -100,7 +97,6 @@ export const register: Register = on => {
       name: 'prs',
       description: 'Show the PRs of this session in a side pane (/prs refresh, /prs clear, /prs close or x)',
     })
-    if ((await read($, prs)).length > 0) void $.ui.open({ id: PANE, title: TITLE })
     $.clock.every(15_000, () => lookUp($, false))
 
     return next(e)
