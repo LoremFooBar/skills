@@ -38,15 +38,6 @@ env_var() {
   ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1
 }
 
-wait_for_exit() {
-  local pid="$1" i
-  for i in $(seq 1 60); do
-    kill -0 "$pid" 2>/dev/null || return 0
-    sleep 0.25
-  done
-  return 1
-}
-
 own_claude_pid() {
   local pid=$$
   while [[ "$pid" -gt 1 ]]; do
@@ -71,12 +62,9 @@ resume_command() {
 
 # Typing /exit is unsafe: Ctrl+C does not clear a draft, so the draft plus "/exit" gets submitted.
 restart() {
-  local pid="$1" surface="$2" cmd="$3"
-  kill -TERM "$pid"
-  wait_for_exit "$pid" || { echo "        FAILED: pid $pid still running after 15s"; return 1; }
-  sleep 0.5
-  cmux send --surface "$surface" "$cmd" >/dev/null
-  cmux send-key --surface "$surface" enter >/dev/null
+  local helper
+  helper="$(python3 -c 'import pathlib,sys;print(pathlib.Path(sys.argv[1]).resolve().with_name("cmux_restart.py"))' "$0")"
+  python3 "$helper" "$1" "$2" "$4" "$include_busy" "$3"
 }
 
 if [[ "${CLAUDE_RESTART_DETACHED:-}" == 1 ]]; then
@@ -91,7 +79,7 @@ if [[ "${CLAUDE_RESTART_DETACHED:-}" == 1 ]]; then
   done
   [[ "$(jq -r .status "$session_file")" == idle ]] || { echo "session still busy after 5 min; not restarting"; exit 1; }
   binding="$(cmux surface resume show --json --surface "$surface")"
-  restart "$pid" "$surface" "$(resume_command "$session_file" "$binding")"
+  restart "$pid" "$surface" "$(resume_command "$session_file" "$binding")" "$3"
   exit $?
 fi
 
@@ -103,7 +91,7 @@ schedule_self_restart() {
   fi
   # setsid takes the helper out of the session's process group so it survives the SIGTERM.
   CLAUDE_RESTART_DETACHED=1 nohup perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' \
-    "$0" "$pid" "$surface" >"$log" 2>&1 </dev/null &
+    "$0" "$pid" "$surface" "$(jq -r .sessionId "$sessions_dir/$pid.json")" >"$log" 2>&1 </dev/null &
   echo "this session (pid $pid) restarts when the current turn ends; log: $log"
 }
 
@@ -154,7 +142,7 @@ for session_file in "$sessions_dir"/*.json; do
   if [[ $dry_run -eq 1 ]]; then
     echo "        would run: $cmd"; continue
   fi
-  if restart "$pid" "$surface" "$cmd"; then restarted=$((restarted+1)); else failed=$((failed+1)); fi
+  if restart "$pid" "$surface" "$cmd" "$session_id"; then restarted=$((restarted+1)); else failed=$((failed+1)); fi
 done
 
 echo "restarted=$restarted skipped=$skipped failed=$failed"

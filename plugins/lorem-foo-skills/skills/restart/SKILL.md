@@ -1,42 +1,34 @@
 ---
 name: restart
-description: Restart Claude Code sessions that run in cmux tabs so they use the newly installed version, and resume each one in the same tab with the same session and flags. Use when asked to "restart this session", "restart yourself", "apply the Claude Code update", "restart all claude sessions", or "reload claude in every cmux tab".
+description: Restart this Claude Code or Codex CLI session in its cmux tab and resume the same conversation. Also use for restarting all Claude sessions, all Codex sessions, both, or applying an installed CLI update.
 ---
 
-# Restart Claude Code in cmux
+# Restart sessions in cmux on macOS
 
-Script: `scripts/claude-restart` in this skill's directory. The commands below call it as `claude-restart`. If `command -v claude-restart` finds nothing, run it by its full path, or link it onto PATH once:
+Run the bundled scripts from this skill's directory. They require Python 3.9+, cmux, and access to process metadata and the cmux socket. Claude also needs jq, Perl and the native ~/.local/bin/claude installation. If sandboxed, request the required access for the specific restart command.
 
-```bash
-ln -sf ~/.claude/plugins/marketplaces/loremfoobar-skills/plugins/lorem-foo-skills/skills/restart/scripts/claude-restart ~/.local/bin/claude-restart
-```
+## This session
 
-That path is the marketplace clone, which keeps the same path across plugin versions. The plugin cache path has the version in it and breaks on the next update.
+Use the current runtime to choose exactly one command. Do not infer the target from tab focus.
 
-Requirements: cmux, `jq`, `perl`, and Claude Code from the native installer (the installed version is read from the `~/.local/bin/claude` symlink).
+- Codex CLI (CODEX_THREAD_ID) — `scripts/codex-restart --self`
+- Claude Code — `scripts/claude-restart --self`
 
-## Restart this session
+The script schedules the restart after this turn. On success give one short reply and end the turn. Keep the printed log path for troubleshooting. If scheduling fails, report the reason. Never send /exit, guess a tab, or resume with --last.
 
-```bash
-claude-restart --self
-```
+## Multiple sessions
 
-The command returns at once. A background process waits until this turn ends, stops this session with SIGTERM, and types the resume command into the same cmux tab. After you run it, give a one-line reply and end the turn. The session comes back within a few seconds.
+Preview the requested scope first. Show the targets and skipped sessions. Remove --dry-run to carry out the request. For both CLIs run the other CLI first and the current CLI last.
 
-## Restart all sessions
+| Requested scope | Preview |
+|---|---|
+| Apply an installed Claude update | `scripts/claude-restart --dry-run` |
+| All Claude sessions | `scripts/claude-restart --all-versions --dry-run` |
+| All Codex sessions | `scripts/codex-restart --all --dry-run` |
+| All sessions | Both all-session previews |
 
-1. Preview first: `claude-restart --dry-run`
-2. Show the user the list, then run `claude-restart`.
+Claude supports --surface UUID. Only use Claude's --include-busy when the user explicitly accepts losing work in progress. Codex skips busy peers, ambiguous threads, unsupported launch arguments and terminals without a direct shell parent. Both defer the calling session until its turn ends. Unsubmitted drafts can be lost.
 
-Default behavior:
-- Restarts only sessions that run an older version than `~/.local/bin/claude`. `--all-versions` restarts all of them.
-- Skips sessions in the middle of a turn. `--include-busy` stops them too, and the turn in progress is lost.
-- The session that runs the command restarts last, after its turn ends, in the same way as `--self`.
-- `--surface <uuid>` limits the run to one cmux tab.
+## Recovery
 
-## How it works
-
-- `~/.claude/sessions/<pid>.json` gives each live session's id, status (`idle`/`busy`) and version.
-- `CMUX_SURFACE_ID` in the process environment gives the cmux tab. `cmux tree` leaves `tty` empty for many tabs, so it cannot be used to match processes to tabs.
-- `cmux surface resume show --surface <uuid> --json` gives the resume command cmux itself uses. That command keeps the original flags, such as `--permission-mode auto`.
-- The script stops a session with SIGTERM. Typing `/exit` is unsafe: Ctrl+C does not clear a draft, so the draft plus `/exit` is sent as a message.
+Claude reads ~/.claude/sessions and cmux resume metadata. Codex uses the open interactive rollout and waits for the exact turn's task_complete event. The helper checks that the original shell regains the same terminal before sending the resume command. If the agent exited but the shell did not resume it, use the printed ID with `codex resume <id>` or `claude --resume <id>` in the original tab and restore the original flags.

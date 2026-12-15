@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Restart Codex in its original cmux tab, preserving the exact thread."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from uuid import UUID
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cmux_restart import launch, output, process, restart, target
+
+STATE = Path.home() / ".local/state/codex-restart"
+
+
+def resume_args(argv, thread):
+    options = []
+    values = {"-C", "--cd", "-c", "--config", "--enable", "--disable", "--add-dir",
+              "-a", "--ask-for-approval", "-s", "--sandbox", "-m", "--model",
+              "-p", "--profile", "--local-provider"}
+    switches = {"--approve-for-me", "--no-alt-screen", "--oss", "--search",
+                "--no-daemon", "--strict-config"}
+    args = iter(argv[1:])
+    for arg in args:
+        if arg in values:
+            value = next(args, None)
+            if value is None:
+                raise ValueError("Missing launch option value")
+            options.extend([arg, value])
+        elif arg in switches or ("=" in arg and arg.split("=")[0] in values):
+            options.append(arg)
+        elif arg in ("resume", "--last", "--all", "--include-non-interactive", thread):
+            continue
+        else:
+            raise ValueError("Unsupported launch option or initial prompt, skipping")
+    executable = shutil.which(argv[0])
+    if not executable or Path(executable).name != "codex":
+        raise ValueError("Cannot verify Codex executable")
+    if not Path(executable).is_absolute():
+        raise ValueError("Executable path is relative")
+    return [executable, "resume", *options, str(UUID(thread))]
+
+
+def rollout(pid, home):
+    paths = set()
+    for item in output("lsof", "-nP", "-p", str(pid), "-Fn").splitlines():
+        path = Path(item[1:])
+        if (item.startswith("n") and path.match("rollout-*.jsonl")
+                and path.resolve().is_relative_to(home / "sessions")):
+            with path.open() as f:
+                meta = json.loads(f.readline())["payload"]
+            if meta.get("parent_thread_id") or isinstance(meta.get("source"), dict):
+                continue
+            if meta.get("originator") == "codex-tui" and meta.get("thread_source", "user") == "user":
+                paths.add((path, str(UUID(meta["id"]))))
+    if len(paths) != 1:
+        raise ValueError("Cannot identify one interactive thread")
+    return paths.pop()
+
+
+def latest(path):
+    # Scan backwards because a long-running thread can have a large transcript.
+    with path.open("rb") as f:
+        pos = f.seek(0, 2)
+        tail = b""
+        while pos:
+            size = min(pos, 65536)
+            pos -= size
+            f.seek(pos)
+            lines = (f.read(size) + tail).split(b"\n")
+            tail = lines.pop(0) if pos else b""
+            for line in reversed(lines):
+                if not line or b'"event_msg"' not in line:
+                    continue
+                record = json.loads(line)
+                if record.get("type") != "event_msg":
+                    continue
+                event = record["payload"]
+                if event["type"] in {"task_started", "task_complete", "turn_aborted", "user_message"}:
+                    return event["type"], event.get("turn_id")
+    raise ValueError("No turn state")
+
+
+def inspect(pid):
+    argv, env = launch(pid)
+    surface = env["CMUX_SURFACE_ID"]
+    target(pid, surface)
+    home = Path(env.get("CODEX_HOME", Path.home() / ".codex")).resolve()
+    path, thread = rollout(pid, home)
+    cmd = resume_args(argv, thread)
+    if "CODEX_HOME" in env:
+        cmd = ["env", "CODEX_HOME=" + str(home), *cmd]
+    return surface, path, thread, shlex.join(cmd)
+
+
+def perform(pid, session, turn):
+    surface, path, thread, command = session
+
+    def ready():
+        return inspect(pid) == session and latest(path) == ("task_complete", turn)
+    restart(pid, surface, command, ready)
+
+
+def wait_for_turn(pid, session, turn):
+    for _ in range(600):
+        time.sleep(.5)
+        state = latest(session[1])
+        if state == ("task_complete", turn):
+            time.sleep(.75)
+            perform(pid, session, turn)
+            print("Resume submitted")
+            return
+        if state != ("task_started", turn):
+            raise ValueError("Turn changed")
+    raise TimeoutError("Still busy after five minutes")
+
+
+def schedule(pid, session, turn):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=STATE, prefix="restart-", suffix=".log", delete=False) as log:
+        worker = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--wait", str(pid), turn],
+            stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True,
+        )
+        with worker.stdin:
+            worker.stdin.write(json.dumps(session, default=str).encode())
+        print("Scheduled after this turn. Log:", log.name)
+
+
+def own_pid():
+    pid = os.getppid()
+    while pid > 1:
+        info = process(pid)
+        if info[4] == "codex" and info[3] != "??":
+            return pid
+        pid = info[0]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--wait", nargs=2, help=argparse.SUPPRESS)
+    mode.add_argument("--self", action="store_true")
+    mode.add_argument("--all", action="store_true")
+    mode.add_argument("--resume", action="store_true", help="Resume a previously saved manual restart")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if args.wait:
+        pid, turn = args.wait
+        surface, path, thread, cmd = json.load(sys.stdin)
+        session = (surface, Path(path), thread, cmd)
+        if args.dry_run or inspect(int(pid)) != session:
+            parser.error("Session changed before scheduling")
+        wait_for_turn(int(pid), session, turn)
+        return
+    if args.resume:
+        if os.getenv("CODEX_THREAD_ID"):
+            parser.error("Exit Codex before resuming")
+        surface = str(UUID(os.environ["CMUX_SURFACE_ID"]))
+        record = STATE / (surface + ".json")
+        if time.time() - record.stat().st_mtime > 3600:
+            parser.error("Restart request expired")
+        data = json.loads(record.read_text())
+        thread = str(UUID(data["thread"]))
+        if not args.dry_run:
+            os.chdir(data["cwd"])
+            os.environ["CODEX_HOME"] = data["home"]
+            os.execvp("codex", ["codex", "resume", thread])
+        print("Would resume", thread)
+        return
+    me = own_pid()
+    if args.self and not me:
+        parser.error("No interactive Codex parent")
+    pids = [me]
+    if args.all:
+        pids = []
+        rows = output("ps", "-U", str(os.getuid()), "-o", "pid=,tty=,comm=")
+        for row in rows.splitlines():
+            fields = row.split(None, 2)
+            if len(fields) == 3 and fields[1] != "??" and Path(fields[2]).name == "codex":
+                pids.append(int(fields[0]))
+        pids.sort(key=lambda pid: pid == me)
+    failed = False
+    for pid in pids:
+        try:
+            session = inspect(pid)
+            surface, path, thread, _ = session
+            state, turn = latest(path)
+            if pid == me and os.getenv("CODEX_THREAD_ID") != thread:
+                raise ValueError("Parent thread mismatch")
+            if not turn or state != ("task_started" if pid == me else "task_complete"):
+                raise ValueError("Busy or unknown state")
+            print("Would restart" if args.dry_run else "Restart", thread, "in", surface, flush=True)
+            if not args.dry_run:
+                if pid == me:
+                    schedule(pid, session, turn)
+                else:
+                    perform(pid, session, turn)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            if args.self:
+                parser.error(str(exc))
+            print("Skipped PID", pid, str(exc))
+            failed = True
+    if failed and not args.dry_run:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

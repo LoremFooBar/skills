@@ -170,29 +170,31 @@ are environment variables (`QUOTA_PAUSE_5H`, `QUOTA_RESUME_5H`,
 
 ## restart
 
-After Claude Code updates, sessions that are already open keep running the old
-version. In cmux, `claude-restart` stops each idle session that runs an older
-version and types the resume command back into the same tab, so the session
-comes back with the same id and the same flags (for example
-`--permission-mode auto`).
+On macOS, ask Claude Code or Codex CLI to “restart this session”. The helper
+waits for the current turn to finish, checks the original cmux tab and shell,
+then resumes that conversation. Save unsent drafts first.
 
-Link the script onto PATH once. The marketplace clone path stays the same
-across plugin versions:
+Claude Code gets the skill from the plugin. For Codex, link the skill from a
+stable checkout. Run these commands from the repository root.
 
 ```bash
-ln -sf ~/.claude/plugins/marketplaces/loremfoobar-skills/plugins/lorem-foo-skills/skills/restart/scripts/claude-restart ~/.local/bin/claude-restart
+mkdir -p ~/.agents/skills
+ln -s "$PWD/plugins/lorem-foo-skills/skills/restart" ~/.agents/skills/
 ```
 
-Then:
+For shell use, run the scripts directly or link them onto PATH. Keep the
+shared Python module beside the scripts in the checkout.
 
 ```bash
-claude-restart --dry-run   # list what would restart
-claude-restart             # restart idle sessions on an older version
-claude-restart --self      # restart only this session, after its turn ends
+cd plugins/lorem-foo-skills/skills/restart/scripts
+./claude-restart --dry-run                 # Claude updates
+./claude-restart --all-versions --dry-run  # all Claude versions
+./codex-restart --all --dry-run            # all Codex versions
 ```
 
-Requires cmux, `jq`, `perl`, and Claude Code from the native installer
-(`~/.local/bin/claude`). The skill's `SKILL.md` lists the other flags.
+Remove `--dry-run` to restart. Requires cmux and Python 3.9+. Claude also
+requires jq, Perl and the native installer. See the [skill](plugins/lorem-foo-skills/skills/restart/SKILL.md)
+for targeting, limitations and recovery.
 
 ---
 
