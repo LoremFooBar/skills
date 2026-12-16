@@ -19,7 +19,7 @@ from cmux_restart import launch, output, process, restart, target
 STATE = Path.home() / ".local/state/codex-restart"
 
 
-def resume_args(argv, thread):
+def resume_args(argv, thread, workspace=None):
     options = []
     values = {"-C", "--cd", "-c", "--config", "--enable", "--disable", "--add-dir",
               "-a", "--ask-for-approval", "-s", "--sandbox", "-m", "--model",
@@ -30,12 +30,18 @@ def resume_args(argv, thread):
     has_target = False
     args = iter(argv[1:])
     for arg in args:
-        if arg in values:
-            value = next(args, None)
+        key, attached, value = arg.partition("=")
+        if key in values:
+            if not attached:
+                value = next(args, None)
             if value is None:
                 raise ValueError("Missing launch option value")
-            options.extend([arg, value])
-        elif arg in switches or ("=" in arg and arg.split("=")[0] in values):
+            # Codex can reject --add-dir before resume even for paths inside the workspace.
+            if key == "--add-dir" and workspace and Path(value).is_absolute():
+                if Path(value).resolve().is_relative_to(workspace):
+                    continue
+            options.extend([arg] if attached else [arg, value])
+        elif arg in switches:
             options.append(arg)
         elif arg == "resume" and not resume:
             resume = True
@@ -69,7 +75,7 @@ def rollout(pid, home):
             if meta.get("parent_thread_id") or isinstance(meta.get("source"), dict):
                 continue
             if meta.get("originator") == "codex-tui" and meta.get("thread_source", "user") == "user":
-                paths.add((path, str(UUID(meta["id"]))))
+                paths.add((path, str(UUID(meta["id"])), meta.get("cwd")))
     if len(paths) != 1:
         raise ValueError("Cannot identify one interactive thread")
     return paths.pop()
@@ -103,8 +109,9 @@ def inspect(pid):
     surface = env["CMUX_SURFACE_ID"]
     target(pid, surface)
     home = Path(env.get("CODEX_HOME", Path.home() / ".codex")).resolve()
-    path, thread = rollout(pid, home)
-    cmd = resume_args(argv, thread)
+    path, thread, cwd = rollout(pid, home)
+    workspace = Path(cwd).resolve() if cwd and Path(cwd).is_absolute() else None
+    cmd = resume_args(argv, thread, workspace)
     if "CODEX_HOME" in env:
         cmd = ["env", "CODEX_HOME=" + str(home), *cmd]
     return surface, path, thread, shlex.join(cmd)

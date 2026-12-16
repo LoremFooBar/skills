@@ -21,6 +21,22 @@ class RestartTests(unittest.TestCase):
             result = codex["resume_args"](["/bin/codex", "resume", "--last", *flags], thread)
         self.assertEqual(shlex.split(shlex.join(result)), ["/bin/codex", "resume", *flags, thread])
 
+    def test_resume_workspace(self):
+        with tempfile.TemporaryDirectory() as folder, patch("shutil.which", return_value="/bin/codex"):
+            home = Path(folder).resolve() / "home"
+            home.mkdir()
+            (home / "external").symlink_to(home.parent)
+            thread = str(uuid4())
+            flags = ["--approve-for-me", "-c", "sandbox_workspace_write.network_access=true"]
+            dirs = ["--add-dir", str(home / "repos"), f"--add-dir={home}/.config/agent-setup"]
+            argv = ["codex", "resume", *flags, *dirs, str(uuid4())]
+            expected = ["/bin/codex", "resume", *flags, thread]
+            self.assertEqual(codex["resume_args"](argv, thread, home), expected)
+            for path in (home / "external", home.parent / "home-other", Path("relative")):
+                extra = ["--add-dir", str(path)]
+                self.assertEqual(codex["resume_args"](argv + extra, thread, home),
+                                 [*expected[:-1], *extra, thread])
+
     def test_switched_thread(self):
         original, current = str(uuid4()), str(uuid4())
         with patch("shutil.which", return_value="/bin/codex"):

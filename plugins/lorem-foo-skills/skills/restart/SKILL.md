@@ -31,4 +31,4 @@ Claude supports --surface UUID. Only use Claude's --include-busy when the user e
 
 ## Recovery
 
-Claude reads ~/.claude/sessions and cmux resume metadata. Codex uses the open interactive rollout and waits for the exact turn's task_complete event. The helper checks that the original shell regains the same terminal before sending the resume command. If the agent exited but the shell did not resume it, use the printed ID with `codex resume <id>` or `claude --resume <id>` in the original tab and restore the original flags.
+Claude reads ~/.claude/sessions and cmux resume metadata. Codex uses the open interactive rollout and waits for the exact turn's task_complete event. The helper checks that the original shell regains the same terminal before sending the resume command. If the agent exited but the shell did not resume it, use the printed ID with `codex resume <id>` or `claude --resume <id>` in the original tab and restore the original flags. For Codex, omit `--add-dir` paths already inside the saved workspace. Codex can reject these flags before resuming. If a thread already has an active writer, locate the existing session before retrying.
