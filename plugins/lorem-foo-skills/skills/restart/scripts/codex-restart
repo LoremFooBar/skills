@@ -26,6 +26,8 @@ def resume_args(argv, thread):
               "-p", "--profile", "--local-provider"}
     switches = {"--approve-for-me", "--no-alt-screen", "--oss", "--search",
                 "--no-daemon", "--strict-config"}
+    resume = False
+    has_target = False
     args = iter(argv[1:])
     for arg in args:
         if arg in values:
@@ -35,8 +37,17 @@ def resume_args(argv, thread):
             options.extend([arg, value])
         elif arg in switches or ("=" in arg and arg.split("=")[0] in values):
             options.append(arg)
-        elif arg in ("resume", "--last", "--all", "--include-non-interactive", thread):
+        elif arg == "resume" and not resume:
+            resume = True
+        elif resume and not has_target and arg == "--last":
+            has_target = True
+        elif resume and arg in ("--all", "--include-non-interactive"):
             continue
+        elif resume and not has_target and len(arg) == 36:
+            # Switching threads in the TUI leaves the original resume ID in argv.
+            if str(UUID(arg)) != arg.lower():
+                raise ValueError("Invalid resume ID")
+            has_target = True
         else:
             raise ValueError("Unsupported launch option or initial prompt, skipping")
     executable = shutil.which(argv[0])

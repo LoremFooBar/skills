@@ -21,6 +21,19 @@ class RestartTests(unittest.TestCase):
             result = codex["resume_args"](["/bin/codex", "resume", "--last", *flags], thread)
         self.assertEqual(shlex.split(shlex.join(result)), ["/bin/codex", "resume", *flags, thread])
 
+    def test_switched_thread(self):
+        original, current = str(uuid4()), str(uuid4())
+        with patch("shutil.which", return_value="/bin/codex"):
+            result = codex["resume_args"](["codex", "resume", "--approve-for-me", original], current)
+        self.assertEqual(result, ["/bin/codex", "resume", "--approve-for-me", current])
+
+    def test_uuid_prompt(self):
+        thread = str(uuid4())
+        for args in ([], ["resume", "--last"], ["resume", str(uuid4())]):
+            with self.subTest(args=args), patch("shutil.which", return_value="/bin/codex"):
+                with self.assertRaisesRegex(ValueError, "Unsupported launch"):
+                    codex["resume_args"](["codex", *args, thread], thread)
+
     def test_no_prompt_replay(self):
         with self.assertRaises(ValueError):
             codex["resume_args"](["codex", "do it again"], str(uuid4()))
