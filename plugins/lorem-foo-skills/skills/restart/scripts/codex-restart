@@ -14,7 +14,7 @@ from uuid import UUID
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from cmux_restart import launch, output, process, restart, target
+from cmux_restart import launch, output, process, restart, target, terminals
 
 STATE = Path.home() / ".local/state/codex-restart"
 
@@ -64,14 +64,18 @@ def resume_args(argv, thread, workspace=None):
     return [executable, "resume", *options, str(UUID(thread))]
 
 
-def rollout(pid, home):
+def rollout(pid, home, expected=None):
     paths = set()
     for item in output("lsof", "-nP", "-p", str(pid), "-Fn").splitlines():
         path = Path(item[1:])
         if (item.startswith("n") and path.match("rollout-*.jsonl")
                 and path.resolve().is_relative_to(home / "sessions")):
+            if expected and not path.name.endswith("-" + expected + ".jsonl"):
+                continue
             with path.open() as f:
                 meta = json.loads(f.readline())["payload"]
+            if expected and meta["id"] != expected:
+                continue
             if meta.get("parent_thread_id") or isinstance(meta.get("source"), dict):
                 continue
             if meta.get("originator") == "codex-tui" and meta.get("thread_source", "user") == "user":
@@ -104,12 +108,67 @@ def latest(path):
     raise ValueError("No turn state")
 
 
-def inspect(pid):
-    argv, env = launch(pid)
-    surface = env["CMUX_SURFACE_ID"]
-    target(pid, surface)
+def clients():
+    rows = output("ps", "-U", str(os.getuid()), "-o", "pid=,tty=,comm=")
+    for row in rows.splitlines():
+        fields = row.split(None, 2)
+        if len(fields) == 3 and fields[1] != "??" and Path(fields[2]).name == "codex":
+            yield int(fields[0]), fields[1]
+
+
+def server_rollout(server, thread):
+    argv, env = launch(server)
+    if argv[1:2] != ["app-server"] or process(server)[3:] != ("??", "codex"):
+        raise ValueError("Expected a background Codex app server")
     home = Path(env.get("CODEX_HOME", Path.home() / ".codex")).resolve()
-    path, thread, cwd = rollout(pid, home)
+    return rollout(server, home, thread)
+
+
+def tab_code(turn):
+    return UUID(turn).hex[-12:]
+
+
+def visible_client(turn, complete=False):
+    # A shared server inherits another tab's environment. Even a client's resume
+    # argument can name a previous thread after switching conversations.
+    code = tab_code(turn)
+    message = "Restart scheduled" if complete else "Checking restart tab"
+    marker = f"• {message} {code}."
+    tabs = list(terminals())
+    matches = []
+    for pid, tty in clients():
+        for workspace, surface, name in tabs:
+            if tty != name:
+                continue
+            screen = output("cmux", "read-screen", "--workspace", workspace, "--surface", surface)
+            if marker in (line.strip() for line in screen.splitlines()):
+                matches.append((pid, surface))
+    if len(matches) != 1:
+        raise ValueError("Cannot verify exactly one visible Codex tab for this turn")
+    return matches[0]
+
+
+def inspect(pid, server=None, turn=None, complete=False):
+    argv, env = launch(pid)
+    home = Path(env.get("CODEX_HOME", Path.home() / ".codex")).resolve()
+    if server:
+        thread = str(UUID(os.environ["CODEX_THREAD_ID"]))
+        path, thread, cwd = server_rollout(server, thread)
+        if not path.resolve().is_relative_to(home / "sessions"):
+            raise ValueError("Client and server have different Codex homes")
+        client, surface = visible_client(turn, complete)
+        if client != pid:
+            raise ValueError("Codex client changed")
+    else:
+        surface = env.get("CMUX_SURFACE_ID")
+        if not surface:
+            tty = process(pid)[3]
+            tabs = [tab for _, tab, name in terminals() if tty == name]
+            if len(tabs) != 1:
+                raise ValueError("Cannot identify a unique cmux terminal")
+            surface = tabs[0]
+        path, thread, cwd = rollout(pid, home)
+    target(pid, surface, by_tty=True)
     workspace = Path(cwd).resolve() if cwd and Path(cwd).is_absolute() else None
     cmd = resume_args(argv, thread, workspace)
     if "CODEX_HOME" in env:
@@ -117,21 +176,22 @@ def inspect(pid):
     return surface, path, thread, shlex.join(cmd)
 
 
-def perform(pid, session, turn):
+def perform(pid, session, turn, server=None):
     surface, path, thread, command = session
 
     def ready():
-        return inspect(pid) == session and latest(path) == ("task_complete", turn)
-    restart(pid, surface, command, ready)
+        current = inspect(pid, server, turn, True) if server else inspect(pid)
+        return current == session and latest(path) == ("task_complete", turn)
+    restart(pid, surface, command, ready, by_tty=True)
 
 
-def wait_for_turn(pid, session, turn):
+def wait_for_turn(pid, session, turn, server=None):
     for _ in range(600):
         time.sleep(.5)
         state = latest(session[1])
         if state == ("task_complete", turn):
             time.sleep(.75)
-            perform(pid, session, turn)
+            perform(pid, session, turn, server)
             print("Resume submitted")
             return
         if state != ("task_started", turn):
@@ -139,7 +199,7 @@ def wait_for_turn(pid, session, turn):
     raise TimeoutError("Still busy after five minutes")
 
 
-def schedule(pid, session, turn):
+def schedule(pid, session, turn, server=None):
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=STATE, prefix="restart-", suffix=".log", delete=False) as log:
         worker = subprocess.Popen(
@@ -147,17 +207,23 @@ def schedule(pid, session, turn):
             stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True,
         )
         with worker.stdin:
-            worker.stdin.write(json.dumps(session, default=str).encode())
+            worker.stdin.write(json.dumps([*session, server], default=str).encode())
         print("Scheduled after this turn. Log:", log.name)
+        if server:
+            print(f"Reply exactly: Restart scheduled {tab_code(turn)}.")
 
 
-def own_pid():
+def caller():
     pid = os.getppid()
     while pid > 1:
         info = process(pid)
-        if info[4] == "codex" and info[3] != "??":
-            return pid
+        if info[4] == "codex":
+            if info[3] != "??":
+                return pid, None
+            if launch(pid)[0][1:2] == ["app-server"]:
+                return None, pid
         pid = info[0]
+    return None, None
 
 
 def main():
@@ -168,14 +234,17 @@ def main():
     mode.add_argument("--all", action="store_true")
     mode.add_argument("--resume", action="store_true", help="Resume a previously saved manual restart")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--tab-check", action="store_true")
     args = parser.parse_args()
     if args.wait:
         pid, turn = args.wait
-        surface, path, thread, cmd = json.load(sys.stdin)
+        surface, path, thread, cmd, server = json.load(sys.stdin)
         session = (surface, Path(path), thread, cmd)
-        if args.dry_run or inspect(int(pid)) != session:
+        if args.dry_run or (not server and inspect(int(pid)) != session):
             parser.error("Session changed before scheduling")
-        wait_for_turn(int(pid), session, turn)
+        if server and server_rollout(server, str(UUID(os.environ["CODEX_THREAD_ID"])))[:2] != (session[1], thread):
+            parser.error("Server thread changed before scheduling")
+        wait_for_turn(int(pid), session, turn, server)
         return
     if args.resume:
         if os.getenv("CODEX_THREAD_ID"):
@@ -192,24 +261,33 @@ def main():
             os.execvp("codex", ["codex", "resume", thread])
         print("Would resume", thread)
         return
-    me = own_pid()
+    me, server = caller()
+    if server:
+        thread = str(UUID(os.environ["CODEX_THREAD_ID"]))
+        path, _, _ = server_rollout(server, thread)
+        state, caller_turn = latest(path)
+        if state != "task_started" or not caller_turn:
+            parser.error("No active Codex turn")
+        if not args.tab_check:
+            print(f"Tab check required. Say exactly: Checking restart tab {tab_code(caller_turn)}.")
+            print("Then repeat this command with --tab-check. Nothing scheduled yet.")
+            return
+        me, _ = visible_client(caller_turn)
     if args.self and not me:
-        parser.error("No interactive Codex parent")
+        parser.error("No interactive Codex parent or app server")
     pids = [me]
     if args.all:
-        pids = []
-        rows = output("ps", "-U", str(os.getuid()), "-o", "pid=,tty=,comm=")
-        for row in rows.splitlines():
-            fields = row.split(None, 2)
-            if len(fields) == 3 and fields[1] != "??" and Path(fields[2]).name == "codex":
-                pids.append(int(fields[0]))
-        pids.sort(key=lambda pid: pid == me)
+        pids = [pid for pid, _ in clients() if pid != me]
+        if me:
+            pids.append(me)
     failed = False
     for pid in pids:
         try:
-            session = inspect(pid)
+            session = inspect(pid, server, caller_turn) if server and pid == me else inspect(pid)
             surface, path, thread, _ = session
             state, turn = latest(path)
+            if server and pid == me and turn != caller_turn:
+                raise ValueError("Turn changed during tab check")
             if pid == me and os.getenv("CODEX_THREAD_ID") != thread:
                 raise ValueError("Parent thread mismatch")
             if not turn or state != ("task_started" if pid == me else "task_complete"):
@@ -217,7 +295,7 @@ def main():
             print("Would restart" if args.dry_run else "Restart", thread, "in", surface, flush=True)
             if not args.dry_run:
                 if pid == me:
-                    schedule(pid, session, turn)
+                    schedule(pid, session, turn, server)
                 else:
                     perform(pid, session, turn)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -230,4 +308,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))

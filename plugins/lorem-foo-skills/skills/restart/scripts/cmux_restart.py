@@ -40,37 +40,45 @@ def launch(pid):
     return [os.fsdecode(a) for a in fields[:count]], env
 
 
-def check_surface(surface, tty):
+def terminals():
     tree = json.loads(output("cmux", "tree", "--all", "--json", "--id-format", "both"))
-    for w in tree["windows"]:
-        for ws in w["workspaces"]:
-            for pane in ws["panes"]:
+    for window in tree["windows"]:
+        for workspace in window["workspaces"]:
+            for pane in workspace["panes"]:
                 for tab in pane["surfaces"]:
-                    if tab["id"].lower() == surface.lower():
-                        if tab.get("tty") and Path(tab["tty"]).name != tty:
-                            raise ValueError("cmux tty changed")
-                        return
+                    yield workspace["id"], tab["id"], Path(tab.get("tty") or "").name
+
+
+def check_surface(surface, tty, *, require_tty=False):
+    for workspace, tab, current in terminals():
+        if tab.lower() == surface.lower():
+            if (require_tty or current) and current != tty:
+                raise ValueError("cmux tty changed")
+            return workspace
     raise ValueError("cmux tab disappeared")
 
 
-def target(pid, surface):
+def target(pid, surface, *, by_tty=False):
     UUID(surface)
-    parent, group, fg, tty, _ = process(pid)
+    parent, group, fg, tty, exe = process(pid)
+    if by_tty and exe != "codex":
+        raise ValueError("Not a Codex terminal client")
     if tty == "??" or group != fg or group != pid:
         raise ValueError("Agent is not the foreground job")
     shell = process(parent)
     if shell[4] not in ("zsh", "bash", "fish") or shell[3] != tty:
         raise ValueError("No direct parent shell on the same terminal")
-    if launch(pid)[1].get("CMUX_SURFACE_ID", "").lower() != surface.lower():
+    bound = launch(pid)[1].get("CMUX_SURFACE_ID")
+    if (bound or not by_tty) and (bound or "").lower() != surface.lower():
         raise ValueError("Process belongs to a different tab")
-    check_surface(surface, tty)
+    check_surface(surface, tty, require_tty=by_tty)
     return parent, tty
 
 
-def restart(pid, surface, command, ready):
+def restart(pid, surface, command, ready, *, by_tty=False):
     if any(ord(c) < 32 or ord(c) == 127 for c in command):
         raise ValueError("Unsafe terminal input")
-    parent, tty = target(pid, surface)
+    parent, tty = target(pid, surface, by_tty=by_tty)
     if not ready():
         raise ValueError("Session changed or became busy")
     os.kill(pid, signal.SIGTERM)
@@ -83,12 +91,13 @@ def restart(pid, surface, command, ready):
     else:
         raise TimeoutError("Agent still running")
     time.sleep(.5)
-    check_surface(surface, tty)
+    workspace = check_surface(surface, tty, require_tty=by_tty)
     _, group, fg, current, shell = process(parent)
     if (group, fg, current) != (parent, parent, tty) or shell not in ("zsh", "bash", "fish"):
         raise ValueError("Original shell did not regain the terminal")
-    output("cmux", "send", "--surface", surface, command)
-    output("cmux", "send-key", "--surface", surface, "enter")
+    dest = ["--workspace", workspace, "--surface", surface]
+    output("cmux", "send", *dest, command)
+    output("cmux", "send-key", *dest, "enter")
 
 
 if __name__ == "__main__":
