@@ -1,6 +1,6 @@
 ---
 name: estimating
-description: Estimate how long a software task takes when AI agents write most of the code. Sizes the task by what still takes calendar time (deploy order across services, migrations, changes customers see, rollout, testing in real environments, waiting on people) instead of by lines of code, and gives two numbers - the time spent working with Claude, and the calendar time until the change is live. Use when asked "how long will this take", "estimate this", "size this ticket", "is this a day or a week", "when can this ship", before giving a time estimate for a whole task or plan, and when an earlier estimate turned out wrong.
+description: Estimate how long a software task takes when AI agents write most of the code. Sizes the task by what still takes calendar time (deploy order across services, migrations, changes customers see, rollout, testing in real environments, waiting on people) instead of by lines of code, and gives two numbers - the time spent working with the agent, and the calendar time until the change is live. Use when asked "how long will this take", "estimate this", "size this ticket", "is this a day or a week", "when can this ship", before giving a time estimate for a whole task or plan, and when an earlier estimate turned out wrong.
 ---
 
 # Estimating with AI agents
@@ -26,7 +26,7 @@ If none of these apply, the task is probably small, even if the code change is l
 
 When they differ, give both:
 
-- **Working time:** the time the user spends with Claude on it: reading, deciding, reviewing, testing.
+- **Working time:** the time the user spends reading, deciding, reviewing and testing with the agent.
 - **Calendar time:** the time until the change is live in production and confirmed to work.
 
 Name the item from the list above that makes the calendar time long.

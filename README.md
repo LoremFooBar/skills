@@ -1,12 +1,12 @@
 # skills
 
-Skills for [Claude Code](https://claude.com/claude-code).
+Skills for [Claude Code](https://claude.com/claude-code) and [Codex CLI](https://developers.openai.com/codex/cli/).
 
 | Skill | What it does |
 | --- | --- |
 | [statusline-usage-limits](plugins/lorem-foo-skills/skills/statusline-usage-limits) | Puts your plan usage in the status line: the 5-hour window, the weekly window, each per-model weekly window, and your usage-credit balance — coloured by how close each is to its limit. |
-| [quota-guarded-stages](plugins/lorem-foo-skills/skills/quota-guarded-stages) | Runs a queue of expensive stages (plugin evals, batch jobs) with a guard in front of each: pauses when the 5-hour window is nearly full and resumes after it resets, stops when a weekly window crosses its threshold, and continues an interrupted queue where it left off. |
-| [restart](plugins/lorem-foo-skills/skills/restart) | Restarts Claude Code sessions that run in cmux tabs onto the newly installed version, and resumes each one in the same tab with the same session and flags. Skips busy sessions and restarts its own session last. |
+| [quota-guarded-stages](plugins/lorem-foo-skills/skills/quota-guarded-stages) | Runs a queue of Claude Code or Codex CLI jobs. Pauses at a 5-hour limit, stops at a weekly limit and skips completed stages on restart. |
+| [restart](plugins/lorem-foo-skills/skills/restart) | Restarts Codex CLI or Claude Code in cmux and resumes the conversation in its original tab. |
 | [restore-cmux-claude-sessions](plugins/lorem-foo-skills/skills/restore-cmux-claude-sessions) | After a crash, a reboot, or a quit where cmux did not resume its tabs, finds the Claude session each tab had and resumes it in the same tab, one tab at a time. Shows the plan first and skips tabs that are busy or already running their session. |
 | [estimating](plugins/lorem-foo-skills/skills/estimating) | Estimates how long a software task takes when AI agents write most of the code: sizes it by what still takes calendar time (deploy order, migrations, changes customers see, rollout, real-environment testing, waiting on people), and gives the working time and the calendar time as separate numbers. |
 
@@ -16,26 +16,44 @@ Skills for [Claude Code](https://claude.com/claude-code).
 
 ## Install
 
-```
-/plugin marketplace add LoremFooBar/skills
-/plugin install statusline-usage-limits@loremfoobar-skills
-/plugin install session-prs@loremfoobar-skills
-```
-
-Then follow the skill's own setup step — for `statusline-usage-limits`, ask
-Claude to "add usage limits to my status line", or run its `scripts/install.sh`.
-
-<details>
-<summary>Without plugins</summary>
-
-Copy the skill directory into `~/.claude/skills/`:
+### Codex CLI
 
 ```bash
-git clone https://github.com/LoremFooBar/skills /tmp/lfb-skills
-cp -R /tmp/lfb-skills/plugins/statusline-usage-limits/skills/statusline-usage-limits ~/.claude/skills/
+codex plugin marketplace add LoremFooBar/skills
+codex plugin add lorem-foo-skills@loremfoobar-skills
 ```
 
-Skills in `~/.claude/skills/` load in every project.
+Start a new Codex session to use `quota-guarded-stages`, `restart` and
+`estimating`. If you previously linked these skills into `~/.agents/skills/`,
+remove the old links to avoid duplicate entries.
+
+To install from a local checkout, run `codex plugin marketplace add "$PWD"`
+from the repository root in place of the first command.
+
+### Claude Code
+
+```
+/plugin marketplace add LoremFooBar/skills
+/plugin install lorem-foo-skills@loremfoobar-skills
+```
+
+This includes all five skills. For `statusline-usage-limits`, ask Claude to
+"add usage limits to my status line". The Session PRs pane is a separate
+Claude Code plugin. Install it with `/plugin install session-prs@loremfoobar-skills`.
+
+<details>
+<summary>Install a single skill without a plugin</summary>
+
+From a stable checkout, link the skill into the directory for your CLI.
+For example, choose one of these commands after creating the destination
+directory if needed.
+
+```bash
+S="$PWD/plugins/lorem-foo-skills/skills/quota-guarded-stages"
+ln -s "$S" ~/.agents/skills/
+ln -s "$S" ~/.claude/skills/
+```
+
 </details>
 
 ---
@@ -69,7 +87,7 @@ nothing is added to the time it takes a prompt to draw.
 ### Setup
 
 ```bash
-plugins/statusline-usage-limits/skills/statusline-usage-limits/scripts/install.sh
+plugins/lorem-foo-skills/skills/statusline-usage-limits/scripts/install.sh
 ```
 
 With a status line already present, it prints the two lines to add and changes
@@ -139,7 +157,7 @@ jq . ~/.claude/cache/usage.json
 - **Numbers behind `/usage`** — expected, by up to `USAGE_LIMITS_TTL` seconds.
 
 The response shape and the field-to-segment mapping are in
-[`references/endpoint.md`](plugins/statusline-usage-limits/skills/statusline-usage-limits/references/endpoint.md).
+[`references/endpoint.md`](plugins/lorem-foo-skills/skills/statusline-usage-limits/references/endpoint.md).
 
 ## Licence
 
@@ -149,22 +167,25 @@ MIT
 
 ## quota-guarded-stages
 
-For work that is too token-hungry to run in one go. Put the stages in a queue
-file, one shell command per line, and start it detached:
+Ask either agent to run a batch with a quota guard. For shell use from a checkout,
+put one command per line in `work.queue` and run from the repository root.
 
 ```bash
-S=~/.claude/plugins/cache/loremfoobar-skills/lorem-foo-skills/*/skills/quota-guarded-stages/scripts
-nohup $S/run-queue.sh work.queue > work.log 2>&1 &
+S="$PWD/plugins/lorem-foo-skills/skills/quota-guarded-stages/scripts"
+export QUOTA_PROVIDER=codex  # or claude (default)
+"$S/usage-check.sh"
+"$S/run-queue.sh" work.queue
 ```
 
-Before each stage the guard reads the same endpoint `/usage` reads. Defaults:
-pause at 90% of the 5-hour window and resume when it is back at 5% or below,
-re-checking every 30 minutes; stop for good at 85% of the weekly or any
-per-model window. Finished stages are recorded in `work.queue.done`, so running
-the same command again continues from the first unfinished stage. Thresholds
-are environment variables (`QUOTA_PAUSE_5H`, `QUOTA_RESUME_5H`,
-`QUOTA_STOP_WEEKLY`, `QUOTA_CHECK_INTERVAL`, `QUOTA_MODEL`); the skill's
-`SKILL.md` lists them and tells Claude how to size stages and report progress.
+Codex uses the ChatGPT sign-in from the Codex CLI. Claude uses Claude Code's
+subscription credentials. The guard checks before each stage. It pauses at
+90% of a 5-hour window, checks every 30 minutes and resumes at 5% or below.
+At 85% weekly usage it writes a provider-specific `STOP` marker. Weekly-only
+Codex plans skip the 5-hour check. Claude also checks per-model weekly limits.
+
+Rerun the same queue to skip stages saved in `work.queue.done`. See the
+[skill](plugins/lorem-foo-skills/skills/quota-guarded-stages/SKILL.md)
+for custom limits, logs and recovery.
 
 ---
 
@@ -173,14 +194,6 @@ are environment variables (`QUOTA_PAUSE_5H`, `QUOTA_RESUME_5H`,
 On macOS, ask Claude Code or Codex CLI to “restart this session”. The helper
 waits for the current turn to finish, checks the original cmux tab and shell,
 then resumes that conversation. Save unsent drafts first.
-
-Claude Code gets the skill from the plugin. For Codex, link the skill from a
-stable checkout. Run these commands from the repository root.
-
-```bash
-mkdir -p ~/.agents/skills
-ln -s "$PWD/plugins/lorem-foo-skills/skills/restart" ~/.agents/skills/
-```
 
 For shell use, run the scripts directly or link them onto PATH. Keep the
 shared Python module beside the scripts in the checkout.
@@ -223,18 +236,13 @@ session when Claude exits normally. Requires macOS, cmux, and Python 3.
 
 ## estimating
 
-AI agents write code fast, so the size of a diff says little about how long a
-task takes. This skill makes Claude size a task by what still takes calendar
-time: deploy order across services, migrations and backfills, changes customers
-see, rollout, testing in real environments, and waiting on people. It gives two
-numbers when they differ: the time you spend working with Claude, and the
-calendar time until the change is live.
+Ask either agent "how long will this take?" or "size this ticket". The skill
+accounts for deployment order, migrations, rollout, testing and time spent
+waiting for people. It separates working time from calendar time until the
+change is live.
 
-Ask "how long will this take?" or "size this ticket". Claude also loads it
-before it gives an estimate for a whole task.
-
-To cover short estimates made in the middle of other work too, add this to
-your `~/.claude/CLAUDE.md`:
+To cover estimates during other work, add this to `~/.codex/AGENTS.md` or
+`~/.claude/CLAUDE.md`.
 
 ```markdown
 ## Estimating time

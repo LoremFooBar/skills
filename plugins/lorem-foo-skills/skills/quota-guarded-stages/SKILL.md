@@ -1,90 +1,82 @@
 ---
 name: quota-guarded-stages
-description: Run a queue of expensive stages (plugin evals, batch jobs, long scripts) without blowing through Claude plan limits. Checks the 5-hour, weekly and per-model usage windows before every stage, pauses when the 5-hour window is nearly full and resumes when it resets, stops for good when a weekly window crosses its threshold, and resumes an interrupted queue from where it stopped. Use when a task is "very token hungry", needs to run "over a longer period", must "stop when the limit reaches X%", or when the user asks to watch quota, rate limits or usage while something long runs.
+description: Run or resume a queue of expensive shell commands under Claude Code or Codex CLI plan limits. Use when a user wants to spread token-heavy work over time, pause at a usage threshold, or stop a batch before it uses up a weekly allowance.
 ---
 
 # Quota-guarded stages
 
-Long agentic work (eval rounds, batch runs, migrations that call Claude) burns
-plan quota in bursts. This skill splits the work into stages and puts a guard
-in front of each one that reads the same usage endpoint `/usage` reads.
+## Choose the plan
 
-## Rules the guard enforces
+Set `QUOTA_PROVIDER` explicitly for the CLI **the stages use**. For example, use
+`codex` for a queue of `codex exec` jobs even when Claude starts the queue.
+If unspecified, use the current agent. Keep separate queue files for each plan.
+The setting selects the quota check. It does not change what the commands run.
 
-| Window | Default | Behaviour |
+| Provider | Usage source | Default state directory |
 | --- | --- | --- |
-| 5-hour | pause at 90%, resume at 5% or below | Wait, re-check every 30 minutes, then continue. |
-| Weekly, all models | stop at 85% | Write a STOP marker and exit 3. Nothing else runs. |
-| Weekly, per model (Fable, Opus, ...) | stop at 85% | Same as above; the highest per-model window counts. |
+| `claude` (shell default) | Claude subscription usage via the macOS Keychain or `~/.claude/.credentials.json`. Requires curl. | `~/.claude/quota-guard` |
+| `codex` | The signed-in Codex CLI's [app server](https://developers.openai.com/codex/app-server/) via `account/rateLimits/read`. Requires a ChatGPT sign-in. | `$CODEX_HOME/quota-guard` (normally `~/.codex/quota-guard`) |
 
-The guard checks between stages, never inside one, because most stages cannot
-be paused without losing their result. Size stages so one of them cannot
-overshoot the limit on its own: measure how far one stage moves the 5-hour
-window (an eval stage of 4 to 6 agents moved it about 40 points) and set the
-pause threshold with that margin in mind.
+Both need Bash, Python 3 and jq. Codex checks the `codex` plan's 300-minute
+and 10,080-minute windows. Some plans report only one. A dash means the
+window is absent. Other Codex limit IDs and credit balances are outside this
+check. Claude also checks per-model weekly limits.
 
-**The numbers above are defaults.** When the user states their own ("stop at
-80%", "pause the 5-hour window at 95%", "only watch Fable"), pass them as
-environment variables on the launch command and repeat them back in the reply,
-so the user sees which limits the guard is actually enforcing:
+## Run the queue
 
-```
-QUOTA_PAUSE_5H=95 QUOTA_STOP_WEEKLY=80 QUOTA_MODEL=Fable nohup <skill>/scripts/run-queue.sh work.queue > work.log 2>&1 &
-```
+1. Split the work into small stages that save results to disk. The guard only
+   checks **between** stages. Leave enough room below the limit for one stage
+   to finish. Put one trusted shell command per line in a queue file. Use
+   distinct lines because identical commands share a completion record.
+   Blank lines and lines starting with `#` are ignored.
+2. Set `S` to the absolute path of the `scripts` directory beside this file.
+   Run a preflight with the same provider, account, thresholds and permissions
+   as the queue. Report the effective settings and resolve missing access or
+   unsupported windows before launching. If sandboxed, request the access
+   required by the actual command.
+3. Run the queue from the stages' working directory. For example, for Codex
+   with a user-requested 80% weekly stop, run these commands in the same shell.
 
-Thresholds and timing are environment variables read by every script:
+   ```bash
+   export QUOTA_PROVIDER=codex QUOTA_STOP_WEEKLY=80
+   "$S/usage-check.sh"
+   "$S/run-queue.sh" work.queue > work.launch.log 2>&1
+   ```
 
-| Variable | Default | Meaning |
+4. Use a persistent terminal or a managed background process for long work.
+   In a shell that keeps detached jobs alive, use
+   `nohup "$S/run-queue.sh" work.queue > work.launch.log 2>&1 < /dev/null &`.
+   Check that the runner started. Give the user the log and state paths.
+   Use a completion notification or wait on the process when available.
+5. Report the last logged usage, the current stage and whether it is running,
+   paused, stopped or finished. Convert available UTC reset times to local time.
+   Review outputs before dependent stages. The runner re-reads unfinished
+   lines before selecting each stage. For work that needs a decision, queue
+   only the stages up to that decision.
+
+## Limits and recovery
+
+| Variable | Default | Effect |
 | --- | --- | --- |
-| `QUOTA_PAUSE_5H` | `90` | Pause when the 5-hour window is at or above this percent |
-| `QUOTA_RESUME_5H` | `5` | Resume once it is at or below this percent |
-| `QUOTA_STOP_WEEKLY` | `85` | Stop when the weekly or any per-model window reaches this |
-| `QUOTA_STOP_7D`, `QUOTA_STOP_MODEL` | same as `QUOTA_STOP_WEEKLY` | Set the two weekly stops separately when the user gives different numbers |
-| `QUOTA_CHECK_INTERVAL` | `1800` | Seconds between checks while paused |
-| `QUOTA_MODEL` | (all) | Watch one per-model window only, by display name (`Fable`) |
-| `QUOTA_STATE_DIR` | `~/.claude/quota-guard` | Where the STOP marker, the log and the cached reading live |
-| `QUOTA_CACHE_TTL` | `60` | Seconds a reading is reused before fetching again (the endpoint answers bursts with 429) |
-| `QUOTA_STALE_MAX` | `7200` | How old a cached reading may be when a fetch fails; older means "unknown" |
+| `QUOTA_PAUSE_5H` | 90 | Pause at or above this percentage. |
+| `QUOTA_RESUME_5H` | 5 | Once paused, resume at or below this percentage. |
+| `QUOTA_CHECK_INTERVAL` | 1800 | Seconds to wait while paused or usage is unknown. |
+| `QUOTA_STOP_WEEKLY` | 85 | Stop at or above this percentage for any watched weekly window. |
+| `QUOTA_STOP_7D`, `QUOTA_STOP_MODEL` | weekly stop | Override the plan and Claude per-model weekly stops separately. |
+| `QUOTA_MODEL` | all | Filter Claude per-model windows by display name, e.g. `Fable`. The plan limit still applies. |
+| `QUOTA_STATE_DIR` | above | Override the directory for `guard.log`, `STOP` and `usage.json`. With an override Codex uses its `codex/` subdirectory. |
+| `QUOTA_CACHE_TTL` | 60 | Seconds to reuse a reading before fetching again. |
+| `QUOTA_STALE_MAX` | 7200 | Maximum age in seconds of a cached reading after a failed fetch. |
 
-## Scripts
-
-| Script | Role |
-| --- | --- |
-| `scripts/usage-check.sh` | Prints `5h=NN 7d=NN fable=NN ... 5h_resets_at=<utc>` and exits 0 (go), 2 (pause), 3 (stop) or 4 (unknown). Reads the OAuth token from the macOS Keychain or `~/.claude/.credentials.json`; `QUOTA_USAGE_JSON=<file>` bypasses the network for tests. |
-| `scripts/guard.sh <command...>` | Runs the check, waits through a pause, then runs the command. Exit 3 means stopped by quota; otherwise the command's exit code. |
-| `scripts/run-queue.sh <queue-file>` | Runs each line of a queue file through the guard, in order, and records finished lines in `<queue-file>.done` so a re-run continues from the first unfinished stage. |
-
-## How to use it as the agent
-
-1. **Split the work into stages** that each finish in well under a 5-hour
-   window and leave a result on disk. Write them one per line in a queue file;
-   blank lines and `#` comments are ignored. Prefer stages whose outputs the
-   user will want to read between runs.
-2. **Launch detached**, so the queue survives the turn and the session:
-   `nohup <skill>/scripts/run-queue.sh work.queue > work.launch.log 2>&1 &`.
-   Note the paths in your reply; the user may want to watch them.
-3. **Watch for completion with one notification**, not by polling: a background
-   `until` loop or a Monitor that exits when the queue's log says `QUEUE DONE`,
-   `STOP` appears in the state dir, or the runner process is gone. A Monitor
-   lives at most an hour; re-arm it when it times out.
-4. **Between stages, do the thinking**: read the stage's output, decide whether
-   the next stage still makes sense, edit the queue file if it does not (unfinished
-   lines can be changed; the runner re-reads the file before each stage).
-5. **Report usage in every status message**: the numbers the guard logged before
-   and after the stage, and what the guard is doing now (running, paused until
-   the 5-hour reset time, or stopped). Say the reset time in the user's local time;
-   the endpoint gives it in UTC.
-6. **When the guard stops**, do not restart the queue by hand. Tell the user which
-   window hit its threshold and when it resets. The user lifts the stop by
-   deleting the STOP marker or raising the threshold.
-
-## Gotchas
-
-- The pause only protects the 5-hour window. If one stage is bigger than the
-  headroom, it will overshoot; make stages smaller rather than thresholds lower.
-- A stopped queue leaves `<queue-file>.done` in place. Delete it to start over.
-- When usage cannot be read (no token, no network, endpoint 429) the guard uses
-  the last reading for up to two hours, then waits and retries; it never runs a
-  stage blind. A queue that seems stuck shows `usage unknown` in the guard log;
-  fix the token (`claude` login) and it continues on its own.
-- The numbers lag `/usage` by up to a minute.
+- `usage-check.sh` returns 0 to proceed, 2 to pause, 3 to stop or 4 for unknown
+  usage. For offline tests, set `QUOTA_USAGE_JSON` to a Claude usage response
+  or a Codex rate limits result file. Never use fixtures for real work.
+- `guard.sh <command...>` waits on 2 or 4 and runs the command once allowed.
+  Check `guard.log` if usage stays unknown. Verify login, network access and
+  the reported window durations. Cached readings can lag recent work.
+- On a weekly stop, the guard writes `STOP` and exits 3. Report the window
+  and reset time if available. Leave the marker in place until the user
+  authorizes clearing it. Raising a threshold alone does not clear it.
+- `run-queue.sh <queue-file>` stops on stage failure by default. Rerun the
+  same queue to skip lines in `<queue-file>.done`. With
+  `QUOTA_CONTINUE_ON_FAIL=1` failed stages also count as done.

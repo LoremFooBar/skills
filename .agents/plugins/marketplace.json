@@ -1,0 +1,20 @@
+{
+  "name": "loremfoobar-skills",
+  "interface": {
+    "displayName": "LoremFooBar Skills"
+  },
+  "plugins": [
+    {
+      "name": "lorem-foo-skills",
+      "source": {
+        "source": "local",
+        "path": "./plugins/lorem-foo-skills"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

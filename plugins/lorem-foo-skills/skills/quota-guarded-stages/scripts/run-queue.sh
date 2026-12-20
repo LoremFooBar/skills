@@ -7,7 +7,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 Q=${1:?queue file}; DONE="$Q.done"; touch "$DONE"
-STATE=${QUOTA_STATE_DIR:-$HOME/.claude/quota-guard}; mkdir -p "$STATE"
+source "$HERE/state.sh"
 while true; do
   stage=""
   while IFS= read -r line || [ -n "$line" ]; do
