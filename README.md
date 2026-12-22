@@ -9,6 +9,7 @@ Skills for [Claude Code](https://claude.com/claude-code) and [Codex CLI](https:/
 | [restart](plugins/lorem-foo-skills/skills/restart) | Restarts Codex CLI or Claude Code in cmux and resumes the conversation in its original tab. |
 | [restore-cmux-claude-sessions](plugins/lorem-foo-skills/skills/restore-cmux-claude-sessions) | After a crash, a reboot, or a quit where cmux did not resume its tabs, finds the Claude session each tab had and resumes it in the same tab, one tab at a time. Shows the plan first and skips tabs that are busy or already running their session. |
 | [estimating](plugins/lorem-foo-skills/skills/estimating) | Estimates how long a software task takes when AI agents write most of the code: sizes it by what still takes calendar time (deploy order, migrations, changes customers see, rollout, real-environment testing, waiting on people), and gives the working time and the calendar time as separate numbers. |
+| [setup-daily-worktree-cleanup](plugins/lorem-foo-skills/skills/setup-daily-worktree-cleanup) | Sets up a daily job that removes git worktrees you no longer need (PR merged or closed, review done). Each run opens an interactive cmux tab or works in the background; you choose. |
 
 | Mod | What it does |
 | --- | --- |
@@ -37,7 +38,7 @@ from the repository root in place of the first command.
 /plugin install lorem-foo-skills@loremfoobar-skills
 ```
 
-This includes all five skills. For `statusline-usage-limits`, ask Claude to
+This includes all six skills. For `statusline-usage-limits`, ask Claude to
 "add usage limits to my status line". The Session PRs pane is a separate
 Claude Code plugin. Install it with `/plugin install session-prs@loremfoobar-skills`.
 
@@ -253,3 +254,29 @@ To cover estimates during other work, add this to `~/.codex/AGENTS.md` or
 - When I ask for an estimate, or before you give one for a whole task,
   load the `estimating` skill.
 ```
+
+---
+
+## setup-daily-worktree-cleanup
+
+Run `/lorem-foo-skills:setup-daily-worktree-cleanup` in Claude Code. It starts only
+when you type it. It asks how each run should work, at what time, and which folders
+hold your repositories, then installs a launchd job.
+
+- **Interactive cmux tab**: opens a tab in the cmux workspace you name, so you can
+  watch and answer. The tab closes at the end. The day is skipped if cmux is not running.
+- **Background**: no window. A macOS notification gives the result.
+
+A worktree is removed when its PR is merged or closed, when you approved someone
+else's PR, or when its HEAD is already on the default branch. Worktrees with
+uncommitted changes, with commits that exist only on your machine, or in use by a
+process are kept and listed in `~/worktree-cleanup/runs/<date>/report.md`.
+
+```bash
+~/worktree-cleanup/launch.py --dry-run   # show what a run would remove
+~/worktree-cleanup/launch.py             # run now
+```
+
+Run the skill again to change the setup or to install a newer version. Requires
+macOS, Claude Code, git and a logged-in `gh`. The tab mode also requires cmux with
+`automation.socketControlMode` set to `automation` or `allowAll`.

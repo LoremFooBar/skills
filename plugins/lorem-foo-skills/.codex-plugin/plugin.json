@@ -1,6 +1,6 @@
 {
   "name": "lorem-foo-skills",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Run quota-guarded queues, restart Codex CLI and Claude Code sessions in cmux, and estimate software tasks.",
   "author": {
     "name": "Amit Edelshtein",

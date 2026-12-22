@@ -1,0 +1,328 @@
+#!/usr/bin/python3
+"""Find git worktrees that are no longer needed and remove them.
+
+  wt-cleanup plan                 classify every worktree, write runs/<date>/plan.json
+  wt-cleanup apply <plan.json>    remove the worktrees the plan marks REMOVE
+  wt-cleanup remove <path> [--delete-branch]
+                                  remove one worktree after a manual decision
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HOME_DIR = Path(__file__).resolve().parent
+CONFIG = json.loads((HOME_DIR / "config.json").read_text())
+ROOTS = [Path(r).expanduser() for r in CONFIG["roots"]]
+ME = CONFIG["github_login"]
+
+TIMEOUT = 60
+FETCH_TIMEOUT = 120
+# A prompt or a dead connection must fail the call, not stall the whole run.
+ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0",
+       "GIT_SSH_COMMAND": "ssh -o ConnectTimeout=15 -o BatchMode=yes"}
+
+
+def run(args, cwd=None, check=False, timeout=TIMEOUT):
+    try:
+        p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env=ENV, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess(args, 124, "", f"timed out after {timeout}s")
+    if check and p.returncode != 0:
+        raise RuntimeError(f"{' '.join(args)}: {p.stderr.strip()}")
+    return p
+
+
+def git(repo, *args, check=False, timeout=TIMEOUT):
+    return run(["git", "-C", str(repo), *args], check=check, timeout=timeout)
+
+
+def find_repos(max_depth=3):
+    repos = []
+    for root in ROOTS:
+        for dirpath, dirnames, _ in os.walk(root):
+            if os.path.isdir(os.path.join(dirpath, ".git")):
+                repos.append(Path(dirpath).resolve())
+                dirnames.clear()
+            elif len(Path(dirpath).relative_to(root).parts) >= max_depth:
+                dirnames.clear()
+            else:
+                dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git")]
+    return sorted(repos)
+
+
+def list_worktrees(repo):
+    out = git(repo, "worktree", "list", "--porcelain").stdout
+    entries, cur = [], {}
+    for line in out.splitlines() + [""]:
+        if not line:
+            if cur:
+                entries.append(cur)
+            cur = {}
+            continue
+        key, _, val = line.partition(" ")
+        cur[key] = val or True
+    return entries[1:]
+
+
+def github_repo(repo):
+    url = git(repo, "remote", "get-url", "origin").stdout.strip()
+    if "github.com" not in url:
+        return None
+    path = url.split("github.com", 1)[1].lstrip(":/")
+    return path.removesuffix(".git")
+
+
+def default_branch(repo):
+    ref = git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    return ref or "origin/main"
+
+
+def cwd_in_use():
+    """Map each process's working directory to its command, using lsof."""
+    out = run(["lsof", "-a", "-d", "cwd", "-Fpcn"]).stdout
+    procs, pid, cmd = [], None, None
+    for line in out.splitlines():
+        tag, val = line[:1], line[1:]
+        if tag == "p":
+            pid = val
+        elif tag == "c":
+            cmd = val
+        elif tag == "n":
+            procs.append((val, f"{cmd}({pid})"))
+    return procs
+
+
+def users_of(path, procs):
+    prefix = str(path).rstrip("/") + "/"
+    return sorted({who for cwd, who in procs if cwd == str(path) or cwd.startswith(prefix)})
+
+
+def is_ancestor(repo, a, b):
+    return git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+
+def find_pr(gh_repo, branch, head):
+    fields = "number,state,headRefName,headRefOid,author,url,title,latestReviews,updatedAt"
+    if branch:
+        p = run(["gh", "pr", "list", "-R", gh_repo, "--head", branch, "--state", "all", "--json", fields])
+    else:
+        p = run(["gh", "pr", "list", "-R", gh_repo, "--search", head, "--state", "all", "--json", fields])
+    if p.returncode != 0:
+        return None, p.stderr.strip()
+    prs = json.loads(p.stdout or "[]")
+    if not prs:
+        return None, None
+    exact = [pr for pr in prs if pr["headRefOid"] == head]
+    return max(exact or prs, key=lambda pr: pr["number"]), None
+
+
+def head_is_safe(repo, head, base, pr):
+    """True when every commit at HEAD also exists on GitHub, so removing the worktree loses nothing."""
+    if is_ancestor(repo, head, base):
+        return True, "HEAD is on " + base
+    if git(repo, "branch", "-r", "--contains", head).stdout.strip():
+        return True, "HEAD is on a remote branch"
+    if pr:
+        if pr["headRefOid"] == head:
+            return True, f"HEAD is the head of PR #{pr['number']}"
+        if git(repo, "cat-file", "-e", pr["headRefOid"] + "^{commit}").returncode != 0:
+            git(repo, "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head", timeout=FETCH_TIMEOUT)
+        if is_ancestor(repo, head, pr["headRefOid"]):
+            return True, f"HEAD is inside PR #{pr['number']}"
+        if patches_upstream(repo, pr["headRefOid"], head):
+            return True, f"every commit at HEAD has the same patch in PR #{pr['number']} (rebased)"
+    if patches_upstream(repo, base, head):
+        return True, f"every commit at HEAD has the same patch on {base}"
+    return False, "HEAD has commits that are not on GitHub"
+
+
+def patches_upstream(repo, upstream, head):
+    p = git(repo, "cherry", upstream, head)
+    lines = p.stdout.split("\n")
+    return p.returncode == 0 and all(not l.startswith("+") for l in lines)
+
+
+def my_review(pr):
+    for r in pr.get("latestReviews") or []:
+        if (r.get("author") or {}).get("login") == ME:
+            return r.get("state")
+    return None
+
+
+def classify(repo, gh_repo, base, wt, procs, stale=None):
+    path = wt["worktree"]
+    branch = wt.get("branch", "").removeprefix("refs/heads/") or None
+    head = wt.get("HEAD")
+    item = {"repo": str(repo), "github": gh_repo, "path": path, "branch": branch, "head": head}
+
+    def verdict(v, reason, **extra):
+        item.update(verdict=v, reason=reason, **extra)
+        return item
+
+    def verdict_remove(reason, **extra):
+        if stale:
+            return verdict("CHECK", f"{reason}, but the fetch failed ({stale}); remote data may be old")
+        return verdict("REMOVE", reason, **extra)
+
+    if wt.get("prunable") or not Path(path).exists():
+        return verdict("REMOVE", "directory is missing (prunable)", prune_only=True)
+    users = users_of(path, procs)
+    if users:
+        return verdict("KEEP", "in use by " + ", ".join(users[:4]))
+
+    status = git(path, "status", "--porcelain").stdout.splitlines()
+    commit_age = git(path, "log", "-1", "--format=%cr").stdout.strip()
+    item["last_commit"] = commit_age
+    if is_ancestor(repo, head, base) and not status:
+        return verdict_remove(f"HEAD is already on {base}", safe=True)
+
+    pr, err = (None, "no GitHub remote") if not gh_repo else find_pr(gh_repo, branch, head)
+    if pr:
+        item["pr"] = {k: pr[k] for k in ("number", "state", "url", "title")}
+        item["pr"]["author"] = (pr.get("author") or {}).get("login")
+        item["pr"]["my_review"] = my_review(pr)
+    elif err:
+        item["pr_error"] = err
+
+    safe, safe_reason = head_is_safe(repo, head, base, pr)
+    item["safe"], item["safe_reason"] = safe, safe_reason
+
+    if pr:
+        state, author, review = pr["state"], item["pr"]["author"], item["pr"]["my_review"]
+        done = state in ("MERGED", "CLOSED") or (author != ME and review == "APPROVED")
+        why = f"PR #{pr['number']} {state.lower()}" if state != "OPEN" else f"PR #{pr['number']} approved by me"
+        if not done:
+            role = "my open PR" if author == ME else f"open PR by {author}, my review: {review or 'none'}"
+            return verdict("KEEP", f"PR #{pr['number']} is still active ({role})")
+        if status:
+            return verdict("CHECK", f"{why}, but worktree has {len(status)} uncommitted change(s)", dirty=status[:20])
+        if not safe:
+            return verdict("CHECK", f"{why}, but {safe_reason}")
+        return verdict_remove(why)
+
+    if status:
+        return verdict("KEEP", f"no PR, {len(status)} uncommitted change(s)", dirty=status[:20])
+    return verdict("CHECK", f"no PR found ({safe_reason}); last commit {commit_age}")
+
+
+def cmd_plan(_args):
+    procs = cwd_in_use()
+    repos = find_repos()
+
+    def prepare(repo):
+        wts = list_worktrees(repo)
+        if not wts:
+            return repo, None, None, [], None
+        f = git(repo, "fetch", "--quiet", "--prune", "origin", timeout=FETCH_TIMEOUT)
+        stale = (f.stderr.strip() or f"exit {f.returncode}") if f.returncode != 0 else None
+        if stale:
+            print(f"fetch failed in {repo}: {stale}", file=sys.stderr)
+        return repo, github_repo(repo), default_branch(repo), wts, stale
+
+    with ThreadPoolExecutor(8) as pool:
+        prepared = [r for r in pool.map(prepare, repos) if r[3]]
+        jobs = [(repo, gh, base, wt, stale) for repo, gh, base, wts, stale in prepared for wt in wts]
+        items = list(pool.map(lambda j: classify(*j[:4], procs, j[4]), jobs))
+
+    seen, unique = set(), []
+    for it in items:
+        if it["path"] not in seen:
+            seen.add(it["path"])
+            unique.append(it)
+
+    out_dir = HOME_DIR / "runs" / dt.date.today().isoformat()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plan_path = out_dir / "plan.json"
+    plan_path.write_text(json.dumps(unique, indent=2))
+
+    order = {"REMOVE": 0, "CHECK": 1, "KEEP": 2}
+    for it in sorted(unique, key=lambda i: (order[i["verdict"]], i["path"])):
+        print(f"{it['verdict']:6}  {it['path']}\n        {it['reason']}")
+    counts = {v: sum(1 for i in unique if i["verdict"] == v) for v in order}
+    print(f"\n{counts}  plan: {plan_path}")
+
+
+def remove_one(item, delete_branch, procs):
+    repo, path, branch = item["repo"], item["path"], item.get("branch")
+    if item.get("prune_only"):
+        git(repo, "worktree", "prune")
+        return "pruned"
+    if not any(w["worktree"] == path for w in list_worktrees(repo)):
+        return "already removed"
+    if users_of(path, procs):
+        return "skipped: now in use"
+    current = git(path, "rev-parse", "HEAD").stdout.strip()
+    if item.get("head") and current != item["head"]:
+        return "skipped: HEAD moved since the plan was made"
+    if git(path, "status", "--porcelain").stdout.strip():
+        return "skipped: worktree is no longer clean"
+    # Without --force, git refuses to remove a worktree that has untracked or modified files.
+    p = git(repo, "worktree", "remove", path)
+    if p.returncode != 0:
+        return "failed: " + p.stderr.strip()
+    result = "removed"
+    if delete_branch and branch:
+        b = git(repo, "branch", "-D", branch)
+        result += f", deleted branch {branch}" if b.returncode == 0 else f", branch kept ({b.stderr.strip()})"
+    parent = Path(path).parent
+    while parent != Path.home() and parent.exists() and not any(parent.iterdir()):
+        parent.rmdir()
+        parent = parent.parent
+    return result
+
+
+def cmd_apply(args):
+    items = json.loads(Path(args.plan).read_text())
+    procs = cwd_in_use()
+    results = []
+    for it in items:
+        if it["verdict"] != "REMOVE":
+            continue
+        res = remove_one(it, delete_branch=it.get("safe", False), procs=procs)
+        results.append({"path": it["path"], "reason": it["reason"], "result": res})
+        print(f"{res:40}  {it['path']}  ({it['reason']})")
+    log = Path(args.plan).with_name("applied.json")
+    previous = json.loads(log.read_text()) if log.exists() else []
+    log.write_text(json.dumps(previous + results, indent=2))
+    counts = {}
+    for r in results:
+        key = r["result"].split(":")[0].split(",")[0]
+        counts[key] = counts.get(key, 0) + 1
+    print(f"\n{counts}")
+
+
+def cmd_remove(args):
+    path = str(Path(args.path).resolve())
+    common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", check=True).stdout.strip()
+    repo = str(Path(common).parent)
+    if path == repo:
+        sys.exit("refusing to remove a main clone")
+    wt = next((w for w in list_worktrees(repo) if w["worktree"] == path), None)
+    if not wt:
+        sys.exit(f"{path} is not a linked worktree of {repo}")
+    item = {"repo": repo, "path": path, "branch": wt.get("branch", "").removeprefix("refs/heads/") or None,
+            "head": wt.get("HEAD")}
+    print(remove_one(item, args.delete_branch, cwd_in_use()))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("plan")
+    a = sub.add_parser("apply")
+    a.add_argument("plan")
+    r = sub.add_parser("remove")
+    r.add_argument("path")
+    r.add_argument("--delete-branch", action="store_true")
+    args = ap.parse_args()
+    {"plan": cmd_plan, "apply": cmd_apply, "remove": cmd_remove}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("GH_PAGER", "")
+    main()
