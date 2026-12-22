@@ -54,6 +54,7 @@ The prompt that sent you here says how this run was started:
 5. Finish, depending on how the run was started:
    - Background run: end with one line and nothing after it, because that line becomes the macOS notification:
      `<removed> removed, <needs you> need you. Report: <report path>`
-   - cmux tab: run `cmux notify --title "Worktree cleanup" --body "<the same line>"`, then `cmux close-surface`
-     as the last step. It closes this tab and ends this session. In a dry run, leave the tab open.
+   - cmux tab: run `cmux notify --title "Worktree cleanup" --body "<the same line>"`, then
+     `cmux close-surface --force` as the last step. It closes this tab and ends this session. Without `--force`
+     cmux refuses, because this session is a running process. In a dry run, leave the tab open.
    - Started by the user in their own session: give the same line. Do not close the tab.
